@@ -1,4 +1,3 @@
-Copy and paste this complete, polished `README.md` directly into your repository's `README.md` file:
 
 ```markdown
 # Order Routing API
