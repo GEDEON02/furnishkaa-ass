@@ -280,7 +280,6 @@ class RoutingStore:
 
     def route_batch(self, orders: List[OrderRequest]) -> BatchRouteResponse:
         """Prioritize and sequentially route a batch of orders."""
-        # Sort: express first, then specialized (hazmat/temp_controlled), then heaviest/largest first
         indexed_orders = list(enumerate(orders))
         indexed_orders.sort(
             key=lambda pair: (
@@ -292,44 +291,19 @@ class RoutingStore:
             )
         )
 
-        outcome_by_id = {}
-        seen_in_batch = set()
+        results: List[Optional[BatchItemResult]] = [None] * len(orders)
 
-        for _, order in indexed_orders:
-            if order.order_id in seen_in_batch:
-                # Re-run through route_order so identical retries succeed and conflicting duplicates report clearly
-                try:
-                    assignment, failure = self.route_order(order)
-                    outcome_by_id[order.order_id] = BatchItemResult(
-                        order_id=order.order_id,
-                        routed=assignment is not None,
-                        assignment=assignment,
-                        failure=failure,
-                    )
-                except ConflictError as exc:
-                    outcome_by_id[f"{order.order_id}__dup"] = BatchItemResult(
-                        order_id=order.order_id,
-                        routed=False,
-                        failure=RouteFailureResponse(
-                            order_id=order.order_id,
-                            routed=False,
-                            reason=str(exc),
-                            failed_rules=[],
-                        ),
-                    )
-                continue
-
-            seen_in_batch.add(order.order_id)
+        for orig_idx, order in indexed_orders:
             try:
                 assignment, failure = self.route_order(order)
-                outcome_by_id[order.order_id] = BatchItemResult(
+                results[orig_idx] = BatchItemResult(
                     order_id=order.order_id,
                     routed=assignment is not None,
                     assignment=assignment,
                     failure=failure,
                 )
             except ConflictError as exc:
-                outcome_by_id[order.order_id] = BatchItemResult(
+                results[orig_idx] = BatchItemResult(
                     order_id=order.order_id,
                     routed=False,
                     failure=RouteFailureResponse(
@@ -340,24 +314,13 @@ class RoutingStore:
                     ),
                 )
 
-        # Return results aligned with caller's original request sequence
-        results: List[BatchItemResult] = []
-        used_primary = set()
-        for order in orders:
-            if order.order_id not in used_primary:
-                used_primary.add(order.order_id)
-                results.append(outcome_by_id[order.order_id])
-            elif f"{order.order_id}__dup" in outcome_by_id:
-                results.append(outcome_by_id[f"{order.order_id}__dup"])
-            else:
-                results.append(outcome_by_id[order.order_id])
-
-        routed_count = sum(1 for r in results if r.routed)
+        final_results = [r for r in results if r is not None]
+        routed_count = sum(1 for r in final_results if r.routed)
         return BatchRouteResponse(
-            total=len(results),
+            total=len(final_results),
             routed_count=routed_count,
-            failed_count=len(results) - routed_count,
-            results=results,
+            failed_count=len(final_results) - routed_count,
+            results=final_results,
         )
 
     def list_assignments(self, status: Optional[str] = None) -> List[AssignmentRecord]:
